@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gliht-get"
+dynamic = ["version"]
+description = "Search and download G-LiHT airborne LiDAR, hyperspectral and thermal data by site, area of interest, date and product."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+dependencies = []  # the downloader itself uses only the standard library
+keywords = ["G-LiHT", "lidar", "hyperspectral", "remote sensing", "NASA", "forest"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+
+[project.optional-dependencies]
+tutorial = ["geopandas", "rasterio", "laspy[lazrs]", "matplotlib", "numpy", "pandas", "jupyterlab"]
+dev = ["pytest"]
+
+[project.scripts]
+gliht-get = "gliht_get.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "gliht_get.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,25 @@
+# Conda environment for gliht-get and the SCBI tutorial notebook.
+#
+#   conda env create -f environment.yml
+#   conda activate gliht-get
+#   python -m ipykernel install --user --name gliht-get --display-name "Python (gliht-get)"
+#
+# Run the commands from the repository root: the last line installs this package (editable).
+name: gliht-get
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.10
+  - pip
+  - numpy
+  - pandas
+  - matplotlib
+  - geopandas
+  - rasterio
+  - laspy
+  - lazrs-python
+  - ipykernel
+  - jupyterlab
+  - pytest
+  - pip:
+      - -e .
