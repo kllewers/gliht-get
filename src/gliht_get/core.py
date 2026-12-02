@@ -14,6 +14,8 @@ import shutil
 import tarfile
 import threading
 import time
+import urllib.error
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -21,11 +23,16 @@ from pathlib import Path
 
 from . import _http
 from ._http import NET_ERRORS, RETRIES, human, list_dir, site_url, walk
-from .geometry import any_intersect, load_aoi
+from .geometry import any_intersect, bbox_ring, load_aoi
 from .products import PRODUCTS, resolve_products
 
 CACHE_DIR = Path(os.environ.get("GLIHT_CACHE", Path.home() / ".cache" / "gliht_get"))
 CHUNK = 1024 * 1024
+
+# Index behind the G-LiHT Data Center web map (https://fusionftp.gsfc.nasa.gov/): every
+# published flight with its date, outline and tile corners. Regenerated on the server daily.
+INDEX_URL = "https://glihtdata.gsfc.nasa.gov/DATA/flightData.js"
+INDEX_MAX_AGE = 24 * 3600  # seconds before checking the server for a newer index
 
 
 # --------------------------------------------------------------------------------------
@@ -95,6 +102,90 @@ def _as_date(value, end=False):
     return dt.date(*parts)
 
 
+# --------------------------------------------------------------------------------------
+# Flight index (fast path for dates and tile outlines)
+# --------------------------------------------------------------------------------------
+_index_lock = threading.Lock()
+_index = None
+
+
+def _parse_index(text):
+    start, end = text.index("{"), len(text.rstrip().rstrip(";"))
+    return json.loads(text[start:end])
+
+
+def flight_index(refresh=False):
+    """The G-LiHT web map's flight index as {site: entry}, or {} if it can't be fetched.
+
+    Cached in CACHE_DIR/flightData.js. After INDEX_MAX_AGE the server is asked whether it
+    has changed (a cheap request), so the 23 MB file is only re-downloaded when updated.
+    A stale copy is used if the server is unreachable.
+    """
+    global _index
+    with _index_lock:
+        if _index is not None and not refresh:
+            return _index
+        path = CACHE_DIR / "flightData.js"
+        etag_path = CACHE_DIR / "flightData.etag"
+        fresh = path.exists() and time.time() - path.stat().st_mtime < INDEX_MAX_AGE
+        if refresh or not fresh:
+            hdrs = {}
+            if path.exists() and etag_path.exists() and not refresh:
+                hdrs["If-None-Match"] = etag_path.read_text().strip()
+            try:
+                with _http.request(INDEX_URL, headers=hdrs, timeout=120) as r:
+                    data, etag = r.read(), r.headers.get("ETag")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".part")
+                tmp.write_bytes(data)
+                os.replace(tmp, path)
+                if etag:
+                    etag_path.write_text(etag)
+            except urllib.error.HTTPError as e:
+                if e.code == 304:  # not modified
+                    path.touch()
+                elif not path.exists():
+                    warnings.warn(f"Flight index unavailable ({e}); falling back to per-site footprint files.")
+            except NET_ERRORS as e:
+                if not path.exists():
+                    warnings.warn(f"Flight index unavailable ({e}); falling back to per-site footprint files.")
+        try:
+            _index = _parse_index(path.read_text()) if path.exists() else {}
+        except ValueError:
+            warnings.warn("Flight index could not be parsed; falling back to per-site footprint files.")
+            _index = {}
+        return _index
+
+
+def _index_dates(text):
+    """Parse the index's 'August 24 2026' or 'June 2016' into (first_day, last_day)."""
+    text = " ".join(str(text).split())
+    for fmt in ("%B %d %Y", "%b %d %Y"):
+        try:
+            d = dt.datetime.strptime(text, fmt).date()
+            return d, d
+        except ValueError:
+            pass
+    for fmt in ("%B %Y", "%b %Y"):
+        try:
+            d = dt.datetime.strptime(text, fmt).date()
+            return d, d.replace(day=calendar.monthrange(d.year, d.month)[1])
+        except ValueError:
+            pass
+    return None
+
+
+def _index_tiles(entry):
+    """{tile_id: [ring]} from an index entry. Corners are stored as lat, lon, lat, lon, ..."""
+    tiles = {}
+    for tile, cell in entry.get("cells", {}).items():
+        b = cell.get("bounds") or []
+        ring = [(b[i + 1], b[i]) for i in range(0, len(b) - 1, 2)]
+        if len(ring) >= 3:
+            tiles[tile] = [ring + ring[:1]]
+    return tiles
+
+
 def _match_name(name, patterns):
     low = name.lower()
     for p in patterns:
@@ -107,18 +198,46 @@ def _match_name(name, patterns):
     return False
 
 
-def list_sites(site=None, start=None, end=None):
+def _site_names(refresh=False):
+    """Folder names at the portal root. The server takes ~30 s to build this page, so the
+    list is cached for INDEX_MAX_AGE (pass refresh=True to re-read it now)."""
+    cache = CACHE_DIR / "sites.json"
+    if not refresh and cache.exists() and time.time() - cache.stat().st_mtime < INDEX_MAX_AGE:
+        try:
+            return json.loads(cache.read_text())
+        except ValueError:
+            pass
+    try:
+        names = [e.name for e in list_dir(_http.BASE_URL) if e.is_dir]
+    except NET_ERRORS:
+        if cache.exists():  # server unreachable: use the stale list
+            return json.loads(cache.read_text())
+        raise
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(names))
+    return names
+
+
+def list_sites(site=None, start=None, end=None, refresh=False):
     """List portal sites, optionally filtered by name and acquisition date.
 
     site:  a name or list of names. Plain text matches any site containing it
            ("Brookhaven"); ``*`` and ``?`` work as wildcards ("AK_2022*").
-    start, end: date or "YYYY" / "YYYY-MM" / "YYYY-MM-DD". Sites whose date can't be
-           read from the name are dropped when a date filter is given.
+    start, end: date or "YYYY" / "YYYY-MM" / "YYYY-MM-DD". Dates come from the flight
+           index, or are read from the folder name for sites not in it. Sites with no
+           known date are dropped when a date filter is given.
+    refresh: re-read the site list and flight index now instead of using today's cache.
     """
-    names = [e.name for e in list_dir(_http.BASE_URL) if e.is_dir]
+    names = _site_names(refresh)
     if site:
         names = [n for n in names if _match_name(n, [site] if isinstance(site, str) else site)]
-    sites = [Site(n, *(site_dates(n) or (None, None))) for n in names]
+    index = flight_index(refresh)
+
+    def dates(n):
+        d = _index_dates(index[n].get("date", "")) if n in index else None
+        return d or site_dates(n) or (None, None)
+
+    sites = [Site(n, *dates(n)) for n in names]
     lo, hi = _as_date(start), _as_date(end, end=True)
     if lo or hi:
         lo, hi = lo or dt.date.min, hi or dt.date.max
@@ -147,9 +266,15 @@ def _parse_tiles_kml(data):
 def site_footprints(site, refresh=False):
     """Tile outlines for a site as {tile_id: [ring, ...]}; {} if the site has none.
 
-    Results are cached in ~/.cache/gliht_get (set $GLIHT_CACHE to change).
+    Uses the flight index when the site is in it; otherwise reads the site's
+    ``*_tiles.kmz`` (cached in ~/.cache/gliht_get; set $GLIHT_CACHE to change).
     """
     name = site.name if isinstance(site, Site) else site
+    index = flight_index()
+    if name in index:
+        tiles = _index_tiles(index[name])
+        if tiles:
+            return tiles
     cache = CACHE_DIR / "footprints" / f"{name}.json"
     if cache.exists() and not refresh:
         return {k: [[tuple(p) for p in r] for r in v] for k, v in json.loads(cache.read_text()).items()}
@@ -172,12 +297,27 @@ def find_sites(site=None, aoi=None, start=None, end=None, refresh=False, verbose
          Only sites with at least one LiDAR tile overlapping it are returned, and
          ``Site.tiles_in_aoi`` lists those tiles.
     """
-    sites = list_sites(site, start, end)
+    sites = list_sites(site, start, end, refresh=refresh)
     if aoi is None:
         return sites
     rings = load_aoi(aoi)
-    if verbose:
-        print(f"Checking tile footprints for {len(sites)} site(s) (cached in {CACHE_DIR}) ...")
+
+    # Flights in the index whose overall outline misses the AOI can be skipped outright.
+    index = flight_index()
+
+    def may_overlap(s):
+        b = index.get(s.name, {}).get("bounds")
+        if not b:
+            return True
+        (lat0, lon0), (lat1, lon1) = b
+        return any_intersect([bbox_ring(min(lon0, lon1), min(lat0, lat1), max(lon0, lon1), max(lat0, lat1))], rings)
+
+    sites = [s for s in sites if may_overlap(s)]
+    n_slow = sum(s.name not in index and (refresh or not (CACHE_DIR / "footprints" / f"{s.name}.json").exists())
+                 for s in sites)
+    if verbose and n_slow:
+        print(f"Checking tile footprint files for {n_slow} site(s) not in the flight index "
+              f"(cached in {CACHE_DIR}) ...")
     hits, no_fp = [], 0
     with cf.ThreadPoolExecutor(16) as ex:
         futs = {ex.submit(site_footprints, s.name, refresh): s for s in sites}
@@ -342,13 +482,23 @@ def _download_one(item, out_dir):
             break
         try:
             hdrs = {"Range": f"bytes={have}-"} if have else {}
-            with _http.request(item.url, headers=hdrs, timeout=120) as r:
+            # retries=0: this loop does the retrying (and resumes from the bytes we have)
+            with _http.request(item.url, headers=hdrs, timeout=60, retries=0) as r:
                 with open(part, "ab" if have and r.status == 206 else "wb") as f:
                     shutil.copyfileobj(r, f, CHUNK)
-        except NET_ERRORS:
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt == RETRIES:
+                raise
+            wait = min(2 ** attempt, 30)
+            _http.retry_notice(item.url, e, wait)
+            time.sleep(wait)
+            continue
+        except NET_ERRORS as e:
             if attempt == RETRIES:
                 raise
-            time.sleep(min(2 ** attempt, 30))
+            wait = min(2 ** attempt, 30)
+            _http.retry_notice(item.url, e, wait)
+            time.sleep(wait)
             continue
         if not total:
             break

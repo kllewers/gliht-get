@@ -97,17 +97,27 @@ Groups: `lidar` (point clouds + all LiDAR rasters), `lidar_rasters`, `all`.
 
 ## How the search works
 
+Everything goes over HTTPS. Nothing uses FTP: the old `ftp://fusionftp.gsfc.nasa.gov`
+server was retired in 2019, and the site at that address is now a web map that downloads
+from the same portal.
+
 - **Sites** are the folders under the portal root.
-- **Dates** are read from folder names (`AK_20140712_x`, `Brookhaven_Jun2016`,
-  `PR_8March2017`). A month-only name spans the whole month.
-- **Area of interest:** each site publishes its LiDAR tile outlines in
-  `lidar/kml/*_tiles.kmz`. `gliht-get` intersects these with your AOI and keeps only the
-  overlapping LAS tiles. Site-wide files (raster archives, hyperspectral swaths, metadata)
-  are included whole for any site the AOI touches. A few sites have no tile file and can't
-  be matched by area.
-- Tile outlines are cached in `~/.cache/gliht_get` (set `GLIHT_CACHE` to move it). The
-  first AOI search with no date or name filter checks all ~1,600 sites and takes a few
-  minutes. Later searches are fast.
+- **Flight index:** the [G-LiHT Data Center map](https://fusionftp.gsfc.nasa.gov/) is
+  driven by one index file (`https://glihtdata.gsfc.nasa.gov/DATA/flightData.js`). It
+  holds every published flight's date, outline and LiDAR tile corners. `gliht-get` uses
+  it for dates and tile outlines.
+- **Fallback:** a few portal folders aren't in the index. For those, dates are read from
+  the folder name (`AK_20140712_x`, `Brookhaven_Jun2016`, `PR_8March2017`; a month-only
+  name spans the whole month). Tile outlines come from the site's
+  `lidar/kml/*_tiles.kmz`.
+- **Area of interest:** tile outlines are intersected with your AOI, and only the
+  overlapping LAS tiles are kept. Site-wide files (raster archives, hyperspectral swaths,
+  metadata) are included whole for any site the AOI touches.
+- **Caching:** the site list, flight index and fallback outlines are cached in
+  `~/.cache/gliht_get` (set `GLIHT_CACHE` to move it) and refreshed daily. The first
+  search of the day waits about 30 s while the portal builds its folder list. After that,
+  searches take under a second. Use `--refresh-cache` (CLI) or `refresh=True` (Python)
+  to re-read everything now.
 
 ## Tests
 

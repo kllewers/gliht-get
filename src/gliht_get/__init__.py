@@ -9,7 +9,7 @@ Quick start::
     results = gg.download(items, out="gliht_data", extract_archives=True)
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from ._http import BASE_URL, human
 from .core import (
@@ -20,6 +20,7 @@ from .core import (
     download,
     extract,
     find_sites,
+    flight_index,
     list_files,
     list_sites,
     search,
@@ -34,7 +35,7 @@ from .products import GROUPS, PRODUCTS, describe_products, resolve_products
 
 __all__ = [
     "BASE_URL", "CACHE_DIR", "GROUPS", "PRODUCTS", "Item", "Result", "Site",
-    "describe_products", "download", "extract", "find_sites", "human", "list_files",
+    "describe_products", "download", "extract", "find_sites", "flight_index", "human", "list_files",
     "list_sites", "load_aoi", "resolve_products", "search", "site_dates",
     "site_footprints", "summarize", "tiles_geojson", "to_records",
 ]

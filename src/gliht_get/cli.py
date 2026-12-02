@@ -48,7 +48,7 @@ def parse_args(argv=None):
     mode.add_argument("--list-sites", action="store_true", help="list matching sites and exit")
     mode.add_argument("--list-products", action="store_true", help="list product names and exit")
     mode.add_argument("-y", "--yes", action="store_true", help="don't ask before large downloads")
-    mode.add_argument("--refresh-cache", action="store_true", help="re-download cached tile footprints")
+    mode.add_argument("--refresh-cache", action="store_true", help="ignore the cached site list, flight index and footprints and re-read them from the portal")
     return ap.parse_args(argv)
 
 

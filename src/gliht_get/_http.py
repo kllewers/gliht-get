@@ -3,6 +3,7 @@
 import functools
 import http.client
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -24,8 +25,18 @@ def site_url(site, sub=""):
     return BASE_URL + path
 
 
+def retry_notice(url, err, wait):
+    """Tell the user a request is being retried, so a slow server doesn't look like a hang."""
+    print(f"  network problem ({err}) for {url.rsplit('/', 1)[-1] or url}; retrying in {wait}s ...",
+          file=sys.stderr, flush=True)
+
+
 def request(url, headers=None, method="GET", timeout=60, retries=RETRIES):
-    """Open a URL, retrying transient failures (5xx, timeouts) with exponential backoff."""
+    """Open a URL, retrying transient failures (5xx, timeouts) with exponential backoff.
+
+    ``timeout`` applies to connecting and to each read, so a stalled server fails after
+    ``timeout`` seconds rather than hanging.
+    """
     hdrs = {"User-Agent": USER_AGENT, **(headers or {})}
     for attempt in range(retries + 1):
         try:
@@ -34,10 +45,14 @@ def request(url, headers=None, method="GET", timeout=60, retries=RETRIES):
         except urllib.error.HTTPError as e:
             if e.code < 500 or attempt == retries:
                 raise
-        except NET_ERRORS:
+            err = e
+        except NET_ERRORS as e:
             if attempt == retries:
                 raise
-        time.sleep(min(2 ** attempt, 30))
+            err = e
+        wait = min(2 ** attempt, 30)
+        retry_notice(url, err, wait)
+        time.sleep(wait)
 
 
 def fetch_bytes(url):

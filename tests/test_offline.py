@@ -74,6 +74,18 @@ KML = b"""<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Docu
 </LinearRing></outerBoundaryIs></Polygon></MultiGeometry></Placemark></Document></kml>"""
 
 
+def test_index_parsing():
+    from gliht_get.core import _index_dates, _index_tiles, _parse_index
+    text = 'var flightData = {"X_Jun2016": {"date": "June 2016", "bounds": [[0, 0], [1, 1]], "cells": ' \
+           '{"c0r0": {"bounds": [10.0, -70.0, 10.0, -69.0, 11.0, -69.0, 11.0, -70.0]}}}};\n'
+    idx = _parse_index(text)
+    assert _index_dates(idx["X_Jun2016"]["date"]) == (dt.date(2016, 6, 1), dt.date(2016, 6, 30))
+    assert _index_dates("August 24 2026") == (dt.date(2026, 8, 24), dt.date(2026, 8, 24))
+    assert _index_dates("sometime") is None
+    ring = _index_tiles(idx["X_Jun2016"])["c0r0"][0]
+    assert ring[0] == (-70.0, 10.0) and ring[0] == ring[-1] and len(ring) == 5  # (lon, lat), closed
+
+
 def test_parse_tiles_kml():
     tiles = _parse_tiles_kml(KML)
     assert list(tiles) == ["c0r0"]
